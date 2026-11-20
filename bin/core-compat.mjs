@@ -27,6 +27,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
 
 // ---------------------------------------------------------------------------
 // 定数
@@ -175,6 +176,64 @@ function prepare( wpVersion, config ) {
 // integration: tests-cli で PHPUnit
 // ---------------------------------------------------------------------------
 
+/**
+ * integration.phpunit_config が無いとき、手元(対話できるとき)に限り、作成するかを聞く.
+ *
+ * - y: PHPUnit 設定ファイルのパスを聞き、設定ファイルへ書いて統合テストを実行する.
+ * - n: 何も書かず、従来どおり警告を出して統合テストをスキップする.
+ * - 対話できないとき(CI・標準入力が端末でないとき)は聞かない. 聞くと CI が止まってしまうため.
+ * - 設定ファイルは JSON.stringify で書き直すので、整形(インデント・キーの並び)は変わることがある.
+ *
+ * `start` の後ではなく実行の最初に呼ぶ(起動に約 40 秒かかった後で聞かれるのを避けるため).
+ *
+ * @param {object} config     読み込み済みの設定(作成したら、この場でも更新する).
+ * @param {string} configPath 設定ファイルのパス.
+ */
+async function ensurePhpunitConfig( config, configPath ) {
+	if ( config.integration && config.integration.phpunit_config ) {
+		return;
+	}
+	if ( ! process.stdin.isTTY || process.env.CI || process.env.GITHUB_ACTIONS ) {
+		return;
+	}
+
+	const rl = createInterface( { input: process.stdin, output: process.stdout } );
+	try {
+		console.log( `${ configPath } に integration.phpunit_config がありません.` );
+
+		// y / n 以外の入力は聞き直す(打ち間違いでスキップ扱いにしないため).
+		let answer = '';
+		while ( answer !== 'y' && answer !== 'n' ) {
+			answer = ( await rl.question( '作成しますか? [y: 作成する / n: このまま進める(統合テストはスキップ)]: ' ) )
+				.trim()
+				.toLowerCase();
+		}
+		if ( answer === 'n' ) {
+			return;
+		}
+
+		// プラグインのルートにある PHPUnit 設定ファイルを既定値の候補にする.
+		const detected = [ 'phpunit.xml.dist', 'phpunit.xml' ].find( ( f ) => existsSync( f ) );
+		const prompt = `PHPUnit 設定ファイルのパス${ detected ? `(Enter で ${ detected })` : '' }: `;
+		const input = ( await rl.question( prompt ) ).trim() || detected;
+		if ( ! input || ! existsSync( input ) ) {
+			fail( `PHPUnit 設定ファイル「${ input || '' }」が見つかりません. 設定ファイルは変更していません.` );
+		}
+
+		config.integration = { ...( config.integration || {} ), phpunit_config: input };
+		writeFileSync( configPath, JSON.stringify( config, null, '\t' ) + '\n' );
+		console.log( `${ configPath } に integration.phpunit_config: "${ input }" を書きました.` );
+	} catch ( e ) {
+		// Ctrl+D / Ctrl+C で入力を中断したとき. スタックトレースを出さず、設定ファイルを変えずに終了する.
+		if ( e && e.code === 'ABORT_ERR' ) {
+			fail( '入力が中断されました. 設定ファイルは変更していません.' );
+		}
+		throw e;
+	} finally {
+		rl.close();
+	}
+}
+
 function integration( config ) {
 	const phpunitConfig = config.integration && config.integration.phpunit_config;
 	if ( ! phpunitConfig ) {
@@ -306,6 +365,11 @@ async function smoke( config ) {
 const { command, wpVersion, config: configPath } = parseArgs( process.argv.slice( 2 ) );
 const config = loadConfig( configPath );
 
+// 統合テストを実行するコマンドでは、実行の最初に phpunit_config の有無を確かめる(手元のみ対話する).
+if ( command === 'integration' || command === 'all' ) {
+	await ensurePhpunitConfig( config, configPath );
+}
+
 switch ( command ) {
 	case 'prepare':
 		prepare( wpVersion, config );
@@ -327,20 +391,17 @@ switch ( command ) {
 		break;
 	case 'all': {
 		// 手元用. どこで失敗しても環境は止める.
-		let code = 0;
-		try {
-			prepare( wpVersion, config );
-			if ( wpEnv( [ 'start' ] ).status !== 0 ) {
-				fail( 'wp-env start が失敗しました.' );
-			}
-			integration( config );
-			await smoke( config );
-		} catch ( e ) {
-			code = 1;
-		} finally {
+		// fail() / smoke() は process.exit() を直接呼ぶため、try/finally では stop が走らない.
+		// そこで exit イベントで stop する(exit ハンドラ内でも spawnSync は使える).
+		process.on( 'exit', () => {
 			wpEnv( [ 'stop' ] );
+		} );
+		prepare( wpVersion, config );
+		if ( wpEnv( [ 'start' ] ).status !== 0 ) {
+			fail( 'wp-env start が失敗しました.' );
 		}
-		process.exit( code );
+		integration( config );
+		await smoke( config );
 		break;
 	}
 	default:

@@ -26,7 +26,7 @@
 | `slug` | 文字列 | 必須 | プラグインのスラッグ。無い・文字列でないと失敗する。現状は存在検査だけに使い、wp-env へ渡すパスにはカレントのディレクトリ名を使う |
 | `php_version` | 文字列 | 任意 | wp-env のコンテナの PHP。`.wp-env.override.json` の `phpVersion` に入る。省略すると wp-env の既定(プラグインの `.wp-env.json` があればその値) |
 | `dependencies` | 文字列の配列 | 任意 | 一緒に有効化する wordpress.org のプラグインのスラッグ。`https://downloads.wordpress.org/plugin/<slug>.zip` から入れる。`^[a-z0-9-]+$` 以外は失敗する |
-| `integration.phpunit_config` | 文字列 | 任意 | 統合テストの PHPUnit 設定ファイル(例 `phpunit.xml.dist`)。**無いと統合テストは警告を出してスキップされ、成功扱いになる**(導入を段階的に進めるため) |
+| `integration.phpunit_config` | 文字列 | 任意 | 統合テストの PHPUnit 設定ファイル(例 `phpunit.xml.dist`)。**無いと、手元(`integration` / `all` を端末から実行したとき)は作成するかを聞かれる**(下の「動作上の注意」)。**CI や端末でない実行では聞かず、警告を出して統合テストをスキップし、成功扱いになる**(導入を段階的に進めるため) |
 | `smoke_urls` | 文字列の配列 | 任意 | 巡回する URL。省略すると `["/"]`。`/` で始まる相対パスだけ許可し、`//` 始まりや絶対 URL は失敗する(管理者の Cookie を別ホストへ送らないため) |
 | `ignore_log_patterns` | 文字列の配列 | 任意 | debug.log の検査から除外する行の正規表現(JavaScript の `RegExp` に渡す)。依存プラグインなど、本体以外が出す行の除外に使う |
 
@@ -103,6 +103,8 @@ node <このリポジトリ>/bin/core-compat.mjs <command> <wp_version> [--confi
 
 ### 動作上の注意
 
+- **`integration.phpunit_config` が無いときの質問(手元のみ)。** `integration` / `all` を端末から実行すると、実行の最初(wp-env の起動より前)に「作成しますか? [y: 作成する / n: このまま進める(統合テストはスキップ)]」と聞かれる。`y` / `n` 以外は聞き直す。`y` を選ぶと PHPUnit 設定ファイルのパスを聞かれ(`phpunit.xml.dist` / `phpunit.xml` があれば Enter で既定値)、存在を確かめて `.core-compat.json` に書き、そのまま統合テストを実行する。`n` は警告を出してスキップする。Ctrl+C / Ctrl+D で中断すると、設定ファイルを変えずに終了する。書き直した設定ファイルの整形(インデント・キーの並び)は変わることがある。`CI` / `GITHUB_ACTIONS` が設定されているか、標準入力が端末でないときは聞かない(CI を止めないため)
+- **`all` は途中で失敗しても `wp-env stop` を実行する。** 失敗時の `process.exit()` では `try/finally` が走らないため、`exit` イベントで停止している(smoke が 404 で失敗する設定で実機確認. 終了コード 1・コンテナ 0 件. 2026-11-20)
 - **`.wp-env.override.json` は上書きされる。** 一時ファイルとして扱い、`.gitignore` に入れておくこと
 - smoke は wp-env の既定の管理者(`admin` / `password`)でログインする。サイトの URL は `http://localhost:8888`(環境変数 `CORE_COMPAT_SITE_URL` で変更可)
 - **smoke は巡回の直前に debug.log を空にする。** 理由は 2 つ(2026-11-20 に実測)。①`wp-env start` の直後は MySQL の準備が間に合わず、プラグインに無関係な `mysqli_real_connect(): Connection refused` の警告が残ることがある(2 回中 2 回で再現)。②debug.log は stop / start をまたいで残るため、前回の行で誤検知する。副作用として、起動中・integration 中に出た PHP の問題は smoke では見えなくなる(integration 中の問題は PHPUnit 側で失敗になる)
@@ -120,5 +122,7 @@ node <このリポジトリ>/bin/core-compat.mjs <command> <wp_version> [--confi
 | 存在しない URL | `HTTP 404` で失敗 | 2026-11-20 |
 | debug.log の `PHP Fatal error` | 検知して失敗(debug.log を空にする対策の追加前に確認) | 2026-11-20 |
 | debug.log を空にする対策 | 起動直後の mysqli 警告が検査に残らないことを 1 回確認 | 2026-11-20 |
+| `phpunit_config` が無いときの質問(擬似端末で入力を流して確認) | `x` で聞き直し → `n` でスキップ / `y` + Enter で既定値を書く / `y` + 存在しないパスで失敗(設定は不変)/ Ctrl+D で中断。非 TTY では聞かずにスキップ | 2026-11-20 |
+| `all` の失敗時の停止 | smoke 失敗で終了コード 1、`Stopped WordPress`、コンテナ 0 件 | 2026-11-20 |
 | reusable workflow(GitHub Actions 上) | **未検証**(1.4.0 のリリース後) | — |
 | 手元からの一括起動(`bin/core-compat-dispatch`) | **未作成・未検証** | — |
