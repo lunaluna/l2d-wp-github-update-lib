@@ -1,0 +1,120 @@
+name: Plugin core compat
+
+# 新しい WordPress コア(ベータ・RC・正式版)に対して、自作プラグインの互換性をテストする
+# reusable workflow. 利用側プラグインは workflow_dispatch だけの core-compat.yml から
+# workflow_call で呼ぶ(自動では起動しない. 新版が出たら人が手動で起動する).
+#
+# 3 つのジョブは、どれも bin/core-compat.mjs と wp-env を使う.
+#   integration  : 指定版のコア + 同じ版のテストスイートで統合テスト(PHPUnit)を実行する.
+#   smoke        : 管理画面・フロントを巡回し、HTTP エラーと debug.log の PHP エラーを検知する.
+#   plugin-check : Plugin Check を指定版の WordPress で実行する.
+#
+# 設定は呼び出し元リポジトリの .core-compat.json から読む(スキーマは docs/core-compat.md).
+#
+# 注意: composite action の参照(@X.Y.Z)は、reusable workflow 内では相対パスが使えないため
+# タグ固定にしている. ライブラリをリリースするときは、plugin-release.yml と同様にこのファイルの
+# 参照タグも新バージョンへ更新すること(CLAUDE.md のリリース手順 3).
+
+on:
+  workflow_call:
+    inputs:
+      wp_version:
+        description: >-
+          テストする WordPress のバージョン. 例: 7.2-RC2 / 7.1.5 / trunk / latest.
+          RC・beta は https://wordpress.org/wordpress-<版>.zip を core に指定する(2026-11-19 に実測).
+        required: true
+        type: string
+      config_path:
+        description: '設定ファイルのパス(呼び出し元リポジトリのルートからの相対).'
+        required: false
+        type: string
+        default: '.core-compat.json'
+      php_version:
+        description: >-
+          ホスト側で composer install を実行する PHP のバージョン.
+          wp-env のコンテナの PHP は設定ファイルの php_version で決まる(別物).
+        required: false
+        type: string
+        default: '8.1'
+      plugin_check_exclude_directories:
+        description: 'Plugin Check の検査から外すディレクトリ(カンマ区切り).'
+        required: false
+        type: string
+        default: 'vendor,node_modules,tests,bin,.github,lib'
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    name: Integration tests (WP ${{ inputs.wp_version }})
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ inputs.php_version }}
+          tools: composer:v2
+          coverage: none
+
+      # PHPUnit は vendor/ から実行する(プラグインのディレクトリが wp-env のコンテナにマウントされる).
+      - name: Install Composer dependencies
+        if: hashFiles('composer.json') != ''
+        uses: ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda # 4.0.0
+
+      - name: Run integration tests
+        uses: lunaluna/l2d-wp-github-update-lib/.github/actions/core-compat@1.4.0
+        with:
+          command: start integration
+          wp_version: ${{ inputs.wp_version }}
+          config_path: ${{ inputs.config_path }}
+
+  smoke:
+    name: Smoke (WP ${{ inputs.wp_version }})
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ inputs.php_version }}
+          tools: composer:v2
+          coverage: none
+
+      # 実行時に vendor/ を読むプラグインがあるため、smoke でも入れる.
+      - name: Install Composer dependencies
+        if: hashFiles('composer.json') != ''
+        uses: ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda # 4.0.0
+
+      - name: Run smoke test
+        uses: lunaluna/l2d-wp-github-update-lib/.github/actions/core-compat@1.4.0
+        with:
+          command: start smoke
+          wp_version: ${{ inputs.wp_version }}
+          config_path: ${{ inputs.config_path }}
+
+  plugin-check:
+    name: Plugin Check (WP ${{ inputs.wp_version }})
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      # plugin-check-action の wp-version 入力は、trunk 以外の値(7.2-RC2 など)だと
+      # WordPress のバージョンに反映されない(action.yml を読んで確認. 2026-11-19).
+      # 一方、wp-env の設定にある core は保持される. そこで先に .wp-env.override.json へ
+      # core を書き、wp-version は既定のまま呼ぶ.
+      - name: Write wp-env override (core version)
+        uses: lunaluna/l2d-wp-github-update-lib/.github/actions/core-compat@1.4.0
+        with:
+          command: prepare
+          wp_version: ${{ inputs.wp_version }}
+          config_path: ${{ inputs.config_path }}
+
+      - name: Run Plugin Check
+        uses: WordPress/plugin-check-action@10857da14b6c2246d15402b3e69f777edcf8c12e # v1.1.9
+        with:
+          exclude-directories: ${{ inputs.plugin_check_exclude_directories }}
+          exclude-files: .wp-env.override.json

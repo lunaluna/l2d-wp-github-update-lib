@@ -1,0 +1,348 @@
+#!/usr/bin/env node
+/**
+ * 新しい WordPress コアに対するプラグインの互換テストを、指定したバージョンで実行する.
+ *
+ * CI(.github/workflows/plugin-core-compat.yml)と手元の両方から同じこのファイルを呼ぶ.
+ * 実行環境は @wordpress/env(wp-env)で、依存パッケージは無い(Node 標準のみ).
+ *
+ * 使い方(プラグインのルートで実行する):
+ *   node core-compat.mjs <command> <wp_version> [--config .core-compat.json]
+ *
+ * command:
+ *   prepare      .wp-env.override.json を書く(コアのバージョン・依存プラグイン・デバッグ設定).
+ *   start        prepare のあと wp-env start を実行する.
+ *   integration  tests-cli で統合テスト(PHPUnit)を実行する.
+ *   smoke        管理画面とフロントを巡回し、HTTP エラーと debug.log の PHP エラーを検知する.
+ *   stop         wp-env stop を実行する.
+ *   all          start → integration → smoke → stop を順に実行する(手元用. 失敗しても stop する).
+ *
+ * wp_version の書式(2026-11-19 に実測で確認した範囲):
+ *   7.2-RC2 / 7.2-beta1 / 7.1.5 / 7.1 → https://wordpress.org/wordpress-<版>.zip を core に指定する.
+ *   trunk                              → WordPress/WordPress#master を core に指定する.
+ *   latest                             → core を指定しない(wp-env の既定=最新の正式版).
+ *
+ * 設定ファイル .core-compat.json のスキーマは docs/core-compat.md を参照.
+ */
+
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, resolve } from 'node:path';
+
+// ---------------------------------------------------------------------------
+// 定数
+// ---------------------------------------------------------------------------
+
+/** wp-env が起動する開発サイトの URL. wp-env の既定ポート 8888 を使う. */
+const SITE_URL = process.env.CORE_COMPAT_SITE_URL || 'http://localhost:8888';
+
+/** wp-env の開発サイトの管理者. wp-env の既定値(admin / password). */
+const ADMIN_USER = 'admin';
+const ADMIN_PASS = 'password';
+
+/** debug.log の中で「問題」とみなす行のパターン. */
+const LOG_PROBLEM_PATTERN =
+	/PHP (Fatal error|Parse error|Warning|Deprecated|Notice)|WordPress database error|Uncaught /;
+
+/** ページの本文に出ていたら失敗とみなす文字列(WP_DEBUG_DISPLAY が false でも出るもの). */
+const BODY_FATAL_MARKERS = [
+	'There has been a critical error',
+	'Fatal error:',
+	'Parse error:',
+];
+
+// ---------------------------------------------------------------------------
+// 共通のユーティリティ
+// ---------------------------------------------------------------------------
+
+/** GitHub Actions のログに出すアノテーション付きのエラー出力. */
+function logError( message ) {
+	console.error( process.env.GITHUB_ACTIONS ? `::error::${ message }` : `ERROR: ${ message }` );
+}
+
+/** 失敗として終了する. */
+function fail( message ) {
+	logError( message );
+	process.exit( 1 );
+}
+
+/**
+ * wp-env を実行する.
+ * wp-env が PATH に無ければ npx 経由で呼ぶ(プラグインの devDependencies に入れる運用の手元用).
+ *
+ * @param {string[]} args  wp-env への引数.
+ * @param {object}   opts  { capture: true なら標準出力を返す }.
+ * @return {{status:number, stdout:string}} 終了コードと標準出力(capture 時).
+ */
+function wpEnv( args, { capture = false } = {} ) {
+	const hasGlobal = spawnSync( 'wp-env', [ '--version' ], { stdio: 'ignore' } ).status === 0;
+	const cmd = hasGlobal ? 'wp-env' : 'npx';
+	const fullArgs = hasGlobal ? args : [ '--no-install', 'wp-env', ...args ];
+
+	const result = spawnSync( cmd, fullArgs, {
+		encoding: 'utf8',
+		stdio: capture ? [ 'ignore', 'pipe', 'inherit' ] : 'inherit',
+	} );
+	return { status: result.status ?? 1, stdout: result.stdout || '' };
+}
+
+/** 引数を解釈する. */
+function parseArgs( argv ) {
+	const [ command, wpVersion, ...rest ] = argv;
+	let config = '.core-compat.json';
+	for ( let i = 0; i < rest.length; i++ ) {
+		if ( rest[ i ] === '--config' && rest[ i + 1 ] ) {
+			config = rest[ ++i ];
+		}
+	}
+	return { command, wpVersion, config };
+}
+
+/** 設定ファイルを読む. 必須項目が無ければ失敗する. */
+function loadConfig( path ) {
+	if ( ! existsSync( path ) ) {
+		fail( `設定ファイル ${ path } が見つかりません(プラグインのルートで実行してください).` );
+	}
+	let config;
+	try {
+		config = JSON.parse( readFileSync( path, 'utf8' ) );
+	} catch ( e ) {
+		fail( `${ path } の JSON が不正です: ${ e.message }` );
+	}
+	if ( ! config.slug || typeof config.slug !== 'string' ) {
+		fail( `${ path } に slug(文字列)がありません.` );
+	}
+	return config;
+}
+
+/**
+ * wp_version から wp-env の core 指定を作る.
+ * 想定外の書式は、zip の URL に埋め込まれるため失敗にする(任意文字列を通さない).
+ *
+ * @param {string} wpVersion 例: 7.2-RC2.
+ * @return {string|null} wp-env の core の値. null は wp-env の既定(最新の正式版).
+ */
+function coreSpec( wpVersion ) {
+	if ( ! wpVersion ) {
+		fail( 'wp_version を指定してください(例: 7.2-RC2).' );
+	}
+	if ( wpVersion === 'latest' ) {
+		return null;
+	}
+	if ( wpVersion === 'trunk' ) {
+		return 'WordPress/WordPress#master';
+	}
+	if ( ! /^\d+\.\d+(\.\d+)?(-(alpha|beta|RC)\d+)?$/.test( wpVersion ) ) {
+		fail( `wp_version「${ wpVersion }」の書式が不正です(例: 7.2-RC2 / 7.1.5 / trunk / latest).` );
+	}
+	return `https://wordpress.org/wordpress-${ wpVersion }.zip`;
+}
+
+// ---------------------------------------------------------------------------
+// prepare: .wp-env.override.json を書く
+// ---------------------------------------------------------------------------
+
+function prepare( wpVersion, config ) {
+	// 依存プラグインは wp.org の zip で入れる. slug は URL に入るので書式を検査する.
+	const deps = ( config.dependencies || [] ).map( ( slug ) => {
+		if ( ! /^[a-z0-9-]+$/.test( slug ) ) {
+			fail( `dependencies の「${ slug }」はプラグインのスラッグとして不正です.` );
+		}
+		return `https://downloads.wordpress.org/plugin/${ slug }.zip`;
+	} );
+
+	const override = {
+		core: coreSpec( wpVersion ),
+		// "." はカレント(= テスト対象のプラグイン). 依存を先に並べる必要は無い(wp-env が全て有効化する).
+		plugins: [ '.', ...deps ],
+		config: {
+			// debug.log に出た PHP の問題を smoke で拾うための設定.
+			// WP_DEBUG_DISPLAY を false にして、画面にエラーが混ざって HTML が壊れるのを避ける.
+			WP_DEBUG: true,
+			WP_DEBUG_LOG: true,
+			WP_DEBUG_DISPLAY: false,
+		},
+	};
+	if ( config.php_version ) {
+		override.phpVersion = String( config.php_version );
+	}
+
+	// 手元で既に .wp-env.override.json を使っている場合は上書きされる(.gitignore 済みの一時ファイル扱い).
+	writeFileSync( '.wp-env.override.json', JSON.stringify( override, null, '\t' ) + '\n' );
+	console.log( `.wp-env.override.json を書きました(core: ${ override.core ?? '既定(latest)' }).` );
+}
+
+// ---------------------------------------------------------------------------
+// integration: tests-cli で PHPUnit
+// ---------------------------------------------------------------------------
+
+function integration( config ) {
+	const phpunitConfig = config.integration && config.integration.phpunit_config;
+	if ( ! phpunitConfig ) {
+		// 統合テストをまだ持たないプラグインは、警告だけ出して成功扱いにする(導入を段階的に進めるため).
+		console.log( '::warning::.core-compat.json に integration.phpunit_config が無いため、統合テストをスキップします.' );
+		return;
+	}
+
+	// wp-env はカレントのディレクトリ名で wp-content/plugins/<名前> に置く. slug ではなくディレクトリ名を使う.
+	const pluginDir = basename( resolve( '.' ) );
+	const { status } = wpEnv( [
+		'run',
+		'tests-cli',
+		`--env-cwd=wp-content/plugins/${ pluginDir }`,
+		'--',
+		'vendor/bin/phpunit',
+		'-c',
+		phpunitConfig,
+	] );
+	if ( status !== 0 ) {
+		fail( '統合テスト(PHPUnit)が失敗しました.' );
+	}
+}
+
+// ---------------------------------------------------------------------------
+// smoke: 巡回 + debug.log の検査
+// ---------------------------------------------------------------------------
+
+/** Set-Cookie ヘッダー群から Cookie ヘッダーの値を作る. */
+function cookieHeader( cookies ) {
+	return cookies.map( ( c ) => c.split( ';' )[ 0 ] ).join( '; ' );
+}
+
+/** 管理者としてログインし、Cookie ヘッダーの値を返す. */
+async function login() {
+	// WordPress はテスト用 Cookie が無いと「Cookie が無効」としてログインを拒否する.
+	const res = await fetch( `${ SITE_URL }/wp-login.php`, {
+		method: 'POST',
+		redirect: 'manual',
+		headers: {
+			'Content-Type': 'application/x-www-form-urlencoded',
+			Cookie: 'wordpress_test_cookie=WP%20Cookie%20check',
+		},
+		body: new URLSearchParams( {
+			log: ADMIN_USER,
+			pwd: ADMIN_PASS,
+			'wp-submit': 'Log In',
+			testcookie: '1',
+		} ),
+	} );
+	const cookies = res.headers.getSetCookie();
+	if ( ! cookies.some( ( c ) => c.startsWith( 'wordpress_logged_in_' ) ) ) {
+		fail( `管理画面へのログインに失敗しました(HTTP ${ res.status }).` );
+	}
+	return cookieHeader( cookies );
+}
+
+/** debug.log の全文をコンテナから取る. 無ければ空文字. */
+function readDebugLog() {
+	const { stdout } = wpEnv(
+		[ 'run', 'cli', 'bash', '-c', 'cat /var/www/html/wp-content/debug.log 2>/dev/null || true' ],
+		{ capture: true }
+	);
+	return stdout;
+}
+
+/**
+ * debug.log を空にする.
+ * 理由(2026-11-20 に実測で確認した 2 点):
+ *  1. wp-env start の直後は MySQL の準備が間に合わず、プラグインに関係無い
+ *     "mysqli_real_connect(): Connection refused" の警告が debug.log に残ることがある(2 回中 2 回で再現).
+ *  2. debug.log は wp-env の stop / start をまたいで残るため、手元で繰り返し実行すると前回の行で誤検知する.
+ * 副作用: 起動中・integration 中に出た PHP の問題は smoke では見えなくなる(integration の問題は PHPUnit 側で失敗になる).
+ */
+function clearDebugLog() {
+	wpEnv( [ 'run', 'cli', 'bash', '-c', ': > /var/www/html/wp-content/debug.log' ], { capture: true } );
+}
+
+async function smoke( config ) {
+	const urls = config.smoke_urls || [ '/' ];
+	// 起動時の一過性の警告と前回の残りを除くため、巡回の直前に空にする.
+	clearDebugLog();
+	const cookie = await login();
+	let failed = false;
+
+	for ( const path of urls ) {
+		// 先頭が "/" の相対パスだけを許可する(別ホストへ管理者の Cookie を送らないため).
+		if ( ! path.startsWith( '/' ) || path.startsWith( '//' ) ) {
+			fail( `smoke_urls の「${ path }」は "/" で始まる相対パスにしてください.` );
+		}
+		const res = await fetch( SITE_URL + path, { headers: { Cookie: cookie } } );
+		const body = await res.text();
+		const marker = BODY_FATAL_MARKERS.find( ( m ) => body.includes( m ) );
+
+		if ( res.status >= 400 || marker ) {
+			failed = true;
+			logError( `${ path }: HTTP ${ res.status }${ marker ? `, 本文に「${ marker }」` : '' }` );
+		} else {
+			console.log( `OK ${ res.status } ${ path }` );
+		}
+	}
+
+	// debug.log の検査. 本体以外(依存プラグイン等)が出すものは ignore_log_patterns で除外する.
+	const ignore = ( config.ignore_log_patterns || [] ).map( ( p ) => new RegExp( p ) );
+	const problems = [ ...new Set(
+		readDebugLog()
+			.split( '\n' )
+			.filter( ( line ) => LOG_PROBLEM_PATTERN.test( line ) )
+			.filter( ( line ) => ! ignore.some( ( re ) => re.test( line ) ) )
+	) ];
+
+	if ( problems.length > 0 ) {
+		failed = true;
+		logError( `debug.log に ${ problems.length } 件の問題があります:` );
+		problems.forEach( ( line ) => console.error( `  ${ line }` ) );
+	} else {
+		console.log( 'debug.log に問題はありません.' );
+	}
+
+	if ( failed ) {
+		process.exit( 1 );
+	}
+}
+
+// ---------------------------------------------------------------------------
+// エントリーポイント
+// ---------------------------------------------------------------------------
+
+const { command, wpVersion, config: configPath } = parseArgs( process.argv.slice( 2 ) );
+const config = loadConfig( configPath );
+
+switch ( command ) {
+	case 'prepare':
+		prepare( wpVersion, config );
+		break;
+	case 'start':
+		prepare( wpVersion, config );
+		if ( wpEnv( [ 'start' ] ).status !== 0 ) {
+			fail( 'wp-env start が失敗しました.' );
+		}
+		break;
+	case 'integration':
+		integration( config );
+		break;
+	case 'smoke':
+		await smoke( config );
+		break;
+	case 'stop':
+		wpEnv( [ 'stop' ] );
+		break;
+	case 'all': {
+		// 手元用. どこで失敗しても環境は止める.
+		let code = 0;
+		try {
+			prepare( wpVersion, config );
+			if ( wpEnv( [ 'start' ] ).status !== 0 ) {
+				fail( 'wp-env start が失敗しました.' );
+			}
+			integration( config );
+			await smoke( config );
+		} catch ( e ) {
+			code = 1;
+		} finally {
+			wpEnv( [ 'stop' ] );
+		}
+		process.exit( code );
+		break;
+	}
+	default:
+		fail( `不明なコマンド「${ command }」です(prepare / start / integration / smoke / stop / all).` );
+}
