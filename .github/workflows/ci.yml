@@ -32,6 +32,24 @@ jobs:
           find . -name '*.php' -not -path './vendor/*' -print0 \
             | xargs -0 -n1 php -l
 
+  # bin/core-compat.mjs(新しい WP コアでの互換テストのスクリプト)の構文チェック。
+  # PHP のジョブは .php しか見ないため、この .mjs は別に確認する。
+  # Node のバージョンは .github/actions/core-compat/action.yml の実行環境(24)に合わせる。
+  # `node --check` は構文だけを見る(実行はしない。動作確認は wp-env が要るため CI では行わない)。
+  node-syntax:
+    name: Node syntax check (bin/core-compat.mjs)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Set up Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+
+      - name: Check syntax
+        run: node --check bin/core-compat.mjs
+
   phpcs:
     name: PHPCS (WordPress-Extra / WordPress-Docs)
     runs-on: ubuntu-24.04
