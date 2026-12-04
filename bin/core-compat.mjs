@@ -11,6 +11,7 @@
  * command:
  *   prepare      .wp-env.override.json を書く(コアのバージョン・依存プラグイン・デバッグ設定).
  *   start        prepare のあと wp-env start を実行し、起動したコアの版を表示・照合する.
+ *                前回とコアの指定が違うときは、起動後にデータベースを初期化する(wp-env clean all).
  *   integration  tests-cli で統合テスト(PHPUnit)を実行する.
  *   smoke        管理画面とフロントを巡回し、HTTP エラーと debug.log の PHP エラーを検知する.
  *   stop         wp-env stop を実行する.
@@ -142,7 +143,33 @@ function coreSpec( wpVersion ) {
 // prepare: .wp-env.override.json を書く
 // ---------------------------------------------------------------------------
 
+/**
+ * 前回の .wp-env.override.json に書いた core の値を読む.
+ *
+ * @return {{found:boolean, core:(string|null)}} found が false なら前回の記録が無い(初回・CI・壊れた JSON).
+ */
+function readPreviousCore() {
+	if ( ! existsSync( '.wp-env.override.json' ) ) {
+		return { found: false, core: null };
+	}
+	try {
+		const previous = JSON.parse( readFileSync( '.wp-env.override.json', 'utf8' ) );
+		// latest は core: null で書いているので、キーが無い場合も null(既定)として扱う.
+		return { found: true, core: previous.core ?? null };
+	} catch {
+		return { found: false, core: null };
+	}
+}
+
+/**
+ * .wp-env.override.json を書く.
+ *
+ * @return {{coreChanged:boolean, previousCore:(string|null)}} 前回の記録から core が変わったか(start で DB を初期化するかの判定に使う).
+ */
 function prepare( wpVersion, config ) {
+	// 書き換える前に、前回の core を控えておく.
+	const previous = readPreviousCore();
+
 	// 依存プラグインは wp.org の zip で入れる. slug は URL に入るので書式を検査する.
 	const deps = ( config.dependencies || [] ).map( ( slug ) => {
 		if ( ! /^[a-z0-9-]+$/.test( slug ) ) {
@@ -170,6 +197,11 @@ function prepare( wpVersion, config ) {
 	// 手元で既に .wp-env.override.json を使っている場合は上書きされる(.gitignore 済みの一時ファイル扱い).
 	writeFileSync( '.wp-env.override.json', JSON.stringify( override, null, '\t' ) + '\n' );
 	console.log( `.wp-env.override.json を書きました(core: ${ override.core ?? '既定(latest)' }).` );
+
+	return {
+		coreChanged: previous.found && previous.core !== override.core,
+		previousCore: previous.core,
+	};
 }
 
 // ---------------------------------------------------------------------------
@@ -215,11 +247,43 @@ function reportCoreVersion( wpVersion ) {
 	}
 }
 
-/** .wp-env.override.json を書いて wp-env を起動し、起動したコアの版を確かめる. */
+/**
+ * .wp-env.override.json を書いて wp-env を起動し、起動したコアの版を確かめる.
+ *
+ * 前回と core が違うときは、起動後に wp-env clean all でデータベースを初期化する(1.4.3 で追加).
+ *
+ * なぜ要るか: wp-env はコアのファイルを差し替えても、データベースは前回のまま使う.
+ * 起動時の wp core install は、インストール済みのデータベースでは何もしない.
+ * そのため、7.2-RC4 のあとに latest(7.1.5)で起動すると、7.2 の既定テーマ ipsum が
+ * データベースに残り、7.1.5 にはそのテーマが無いのでトップページが 500 になった(2026-12-04 に手元で発生).
+ * clean all は開発用・テスト用の両方のデータベースを空にして、wp core install と
+ * プラグインの有効化をやり直す(wp-env 10.39.0 の lib/runtime/docker/index.js の clean で確認).
+ *
+ * | 前回の .wp-env.override.json | 前回と今回の core | 初期化 | 理由 |
+ * | --- | --- | --- | --- |
+ * | 無い(CI・初回) | - | しない | CI は毎回新しい環境. 手元の初回は、wp-env を手で使っていたデータを消さないため |
+ * | 読めない(JSON が壊れている) | - | しない | 前回の版が分からないため. 消すより残す側に倒す |
+ * | ある | 同じ(latest どうしも含む) | しない | 版が同じなら前回のデータベースのままで問題ない |
+ * | ある | 違う(上げる・下げる・latest との切り替えのすべて) | する | 下げるときに壊れる. 上げるときも、前の版の状態を持ち越さないよう同じ扱いにする |
+ *
+ * 注意: prepare を単独で実行してから start を実行すると、start の時点では前回と同じに見えるため初期化しない.
+ * 版を切り替えるときは start(または all)を直接使う.
+ */
 function start( wpVersion, config ) {
-	prepare( wpVersion, config );
+	const { coreChanged, previousCore } = prepare( wpVersion, config );
 	if ( wpEnv( [ 'start' ] ).status !== 0 ) {
 		fail( 'wp-env start が失敗しました.' );
+	}
+	if ( coreChanged ) {
+		console.log(
+			`コアの指定が前回(${ previousCore ?? '既定(latest)' })から変わったので、` +
+				'wp-env clean all でデータベースを初期化します.'
+		);
+		// clean は内部の失敗を握りつぶして成功を返すことがある(wp-env の実装が .catch で無視している).
+		// 初期化できていなければ、このあとの版の照合と smoke で検知する.
+		if ( wpEnv( [ 'clean', 'all' ] ).status !== 0 ) {
+			fail( 'wp-env clean all が失敗しました.' );
+		}
 	}
 	reportCoreVersion( wpVersion );
 }

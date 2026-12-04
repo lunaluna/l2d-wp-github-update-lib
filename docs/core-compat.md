@@ -64,7 +64,7 @@ on:
         type: string
 jobs:
   core-compat:
-    uses: lunaluna/l2d-wp-github-update-lib/.github/workflows/plugin-core-compat.yml@1.4.2
+    uses: lunaluna/l2d-wp-github-update-lib/.github/workflows/plugin-core-compat.yml@1.4.3
     with:
       wp_version: ${{ inputs.wp_version }}
 ```
@@ -120,7 +120,7 @@ node <このリポジトリ>/bin/core-compat.mjs <command> <wp_version> [--confi
 | command | 内容 |
 |---|---|
 | `prepare` | `.wp-env.override.json` を書く(`core`・`plugins`・`phpVersion`・デバッグ設定) |
-| `start` | `prepare` のあと `wp-env start`。起動したコアの版を cli・tests-cli の両方で表示し、版を明示したときは指定と一致するかを照合する(1.4.2 から) |
+| `start` | `prepare` のあと `wp-env start`。起動したコアの版を cli・tests-cli の両方で表示し、版を明示したときは指定と一致するかを照合する(1.4.2 から)。前回とコアの指定が違えば、起動後に `wp-env clean all` でデータベースを初期化する(1.4.3 から) |
 | `integration` | tests-cli で PHPUnit を実行する |
 | `smoke` | 巡回と debug.log の検査 |
 | `stop` | `wp-env stop` |
@@ -134,6 +134,7 @@ node <このリポジトリ>/bin/core-compat.mjs <command> <wp_version> [--confi
 - **`all` は途中で失敗しても `wp-env stop` を実行する。** 失敗時の `process.exit()` では `try/finally` が走らないため、`exit` イベントで停止している(smoke が 404 で失敗する設定で実機確認. 終了コード 1・コンテナ 0 件. 2026-11-20)
 - **起動したコアの版を表示する(1.4.2 から)。** `start` / `all` の起動の直後に `WordPress のバージョン: cli 7.2-RC4 / tests-cli 7.2-RC4(指定: 7.2-RC4)` のように出す。GitHub Actions では実行画面のまとめ(Step Summary)にも出る。版を明示したとき(`7.2-RC4` など)は文字列の完全一致で照合し、食い違えば失敗にする(指定と違う版を検査して成功と出るのを防ぐため)。`latest` と `trunk` は照合しない
 - **`.wp-env.override.json` は上書きされる。** 一時ファイルとして扱い、`.gitignore` に入れておくこと
+- **コアの指定を切り替えると、手元の wp-env のデータベースを初期化する(1.4.3 から)。** wp-env はコアのファイルを差し替えても、データベースは前回のまま使う。そのため、7.2-RC4 のあとに `latest`(7.1.5)で起動すると、7.2 の既定テーマ `ipsum` が残ってトップページが 500 になった(2026-12-04)。`start` / `all` は、書き換える前の `.wp-env.override.json` の `core` と今回の値を比べる。違えば、起動後に `wp-env clean all`(開発用・テスト用の両方)を実行する。**そのプラグインの wp-env に手で入れた投稿・設定は消える。** `.wp-env.override.json` が無いとき(CI・手元の初回)、読めないとき、前回と同じときは初期化しない。`prepare` を単独で実行してから `start` を実行すると、切り替えに気づかず初期化しないので、版を切り替えるときは `start` / `all` を直接使う。1.4.2 以前で同じ症状が出たら、`npx wp-env clean all` を手で実行する
 - smoke は wp-env の既定の管理者(`admin` / `password`)でログインする。サイトの URL は `http://localhost:8888`(環境変数 `CORE_COMPAT_SITE_URL` で変更可)
 - **smoke は巡回の直前に debug.log を空にする。** 理由は 2 つ(2026-11-20 に実測)。①`wp-env start` の直後は MySQL の準備が間に合わず、プラグインに無関係な `mysqli_real_connect(): Connection refused` の警告が残ることがある(2 回中 2 回で再現)。②debug.log は stop / start をまたいで残るため、前回の行で誤検知する。副作用として、起動中・integration 中に出た PHP の問題は smoke では見えなくなる(integration 中の問題は PHPUnit 側で失敗になる)
 - debug.log で問題とみなすのは `PHP (Fatal error|Parse error|Warning|Deprecated|Notice)` / `WordPress database error` / `Uncaught ` を含む行。ページ本文では `There has been a critical error` / `Fatal error:` / `Parse error:` を失敗とみなす
@@ -156,5 +157,8 @@ node <このリポジトリ>/bin/core-compat.mjs <command> <wp_version> [--confi
 | reusable workflow(GitHub Actions 上。1.4.1) | get-patterns-by-pattern-name を `latest` と `7.2-RC4` で実行。integration(PHPUnit 81 件)・smoke(4 URL が 200、debug.log に問題なし)とも成功 | 2026-12-04 |
 | 起動したコアの版の表示(手元) | `all 7.2-RC4` で「cli 7.2-RC4 / tests-cli 7.2-RC4(指定: 7.2-RC4)」と表示。食い違ったときに失敗する経路は未確認(食い違いを起こす手段が無いため) | 2026-12-04 |
 | `npx -y -p github:…#<ブランチ> core-compat prepare 7.2-RC3` | `.wp-env.override.json` に RC3 の zip が書かれた。`package.json` に `version` が無くても動く | 2026-12-04 |
-| reusable workflow(GitHub Actions 上。1.4.2)・`npm run core-compat`(タグ指定) | **未検証**(1.4.2 のリリース後に確認する) | — |
+| reusable workflow(GitHub Actions 上。1.4.2) | get-patterns-by-pattern-name・forced-auto-update-controller を `latest`(7.1.5)と `7.2-RC4` で実行。integration・smoke とも成功。ログに「cli 7.1.5 / tests-cli 7.1.5(指定: latest)」などと出る。Step Summary の表示は `gh` から読めないため未確認 | 2026-12-04 |
+| CI での Deprecated の検知(1.4.2) | get-patterns-by-pattern-name の一時ブランチで Deprecated を出すと、smoke が「debug.log に 1 件の問題があります」で失敗 | 2026-12-04 |
+| `npm run core-compat -- all <版>`(タグ指定。1.4.2) | core-compat.yml の参照から版を読み、`npx -y -p github:…#1.4.2 core-compat` が動くことを手元で確認 | 2026-12-04 |
+| コアの指定を切り替えたときの初期化(手元。1.4.3) | forced-auto-update-controller で `all 7.2-RC4` → `all latest` の順に実行(以前 `/` が 500 になった順番)。どちらも「前回から変わったので初期化します」→ `Cleaned all environments`(約 7 秒)→ 統合テスト 8 件成功・smoke 7 URL がすべて 200。続けて `all latest` をもう一度実行すると初期化せず、同じく成功 | 2026-12-04 |
 | 手元からの一括起動(`bin/core-compat-dispatch`) | **未作成・未検証** | — |
