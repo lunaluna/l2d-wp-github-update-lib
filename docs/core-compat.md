@@ -64,7 +64,7 @@ on:
         type: string
 jobs:
   core-compat:
-    uses: lunaluna/l2d-wp-github-update-lib/.github/workflows/plugin-core-compat.yml@1.4.2
+    uses: lunaluna/l2d-wp-github-update-lib/.github/workflows/plugin-core-compat.yml@1.4.3
     with:
       wp_version: ${{ inputs.wp_version }}
 ```
