@@ -10,7 +10,7 @@
  *
  * command:
  *   prepare      .wp-env.override.json を書く(コアのバージョン・依存プラグイン・デバッグ設定).
- *   start        prepare のあと wp-env start を実行する.
+ *   start        prepare のあと wp-env start を実行し、起動したコアの版を表示・照合する.
  *   integration  tests-cli で統合テスト(PHPUnit)を実行する.
  *   smoke        管理画面とフロントを巡回し、HTTP エラーと debug.log の PHP エラーを検知する.
  *   stop         wp-env stop を実行する.
@@ -25,7 +25,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 
@@ -170,6 +170,58 @@ function prepare( wpVersion, config ) {
 	// 手元で既に .wp-env.override.json を使っている場合は上書きされる(.gitignore 済みの一時ファイル扱い).
 	writeFileSync( '.wp-env.override.json', JSON.stringify( override, null, '\t' ) + '\n' );
 	console.log( `.wp-env.override.json を書きました(core: ${ override.core ?? '既定(latest)' }).` );
+}
+
+// ---------------------------------------------------------------------------
+// start: wp-env の起動と、実際に起動したコアの版の確認
+// ---------------------------------------------------------------------------
+
+/**
+ * 起動したコアの版を cli・tests-cli の両方で表示する.
+ *
+ * latest を指定したときに何の版で動いたかを、ログから確かめられるようにするため(1.4.2 で追加).
+ * GitHub Actions では Step Summary(実行画面のまとめ)にも書く.
+ *
+ * 版を明示したとき(7.2-RC4 など)は、実際の版と一致しなければ失敗にする.
+ * 指定と違う版を検査して「成功」と出るのを防ぐため.
+ * 一致の判定は文字列の完全一致. zip の 7.2-RC2 を指定すると wp core version が 7.2-RC2 を返すことは
+ * 2026-11-19 に実測で確認済み. latest と trunk は版を決めて指定していないので照合しない.
+ *
+ * @param {string} wpVersion 指定された wp_version.
+ */
+function reportCoreVersion( wpVersion ) {
+	const actual = {};
+	for ( const env of [ 'cli', 'tests-cli' ] ) {
+		const { status, stdout } = wpEnv( [ 'run', env, 'wp', 'core', 'version' ], { capture: true } );
+		// 標準出力の最後の空でない行を版とみなす(wp-env や WP-CLI の案内が前に混ざることがあるため).
+		const lines = stdout.split( '\n' ).map( ( l ) => l.trim() ).filter( Boolean );
+		actual[ env ] = status === 0 && lines.length > 0 ? lines[ lines.length - 1 ] : '(取得できませんでした)';
+	}
+
+	const message = `WordPress のバージョン: cli ${ actual.cli } / tests-cli ${ actual[ 'tests-cli' ] }(指定: ${ wpVersion })`;
+	console.log( message );
+	if ( process.env.GITHUB_STEP_SUMMARY ) {
+		appendFileSync( process.env.GITHUB_STEP_SUMMARY, `- ${ message }\n` );
+	}
+
+	if ( wpVersion !== 'latest' && wpVersion !== 'trunk' ) {
+		const mismatched = Object.entries( actual ).filter( ( [ , v ] ) => v !== wpVersion );
+		if ( mismatched.length > 0 ) {
+			fail(
+				`起動したコアの版が指定(${ wpVersion })と一致しません: ` +
+					mismatched.map( ( [ env, v ] ) => `${ env } ${ v }` ).join( ' / ' )
+			);
+		}
+	}
+}
+
+/** .wp-env.override.json を書いて wp-env を起動し、起動したコアの版を確かめる. */
+function start( wpVersion, config ) {
+	prepare( wpVersion, config );
+	if ( wpEnv( [ 'start' ] ).status !== 0 ) {
+		fail( 'wp-env start が失敗しました.' );
+	}
+	reportCoreVersion( wpVersion );
 }
 
 // ---------------------------------------------------------------------------
@@ -375,10 +427,7 @@ switch ( command ) {
 		prepare( wpVersion, config );
 		break;
 	case 'start':
-		prepare( wpVersion, config );
-		if ( wpEnv( [ 'start' ] ).status !== 0 ) {
-			fail( 'wp-env start が失敗しました.' );
-		}
+		start( wpVersion, config );
 		break;
 	case 'integration':
 		integration( config );
@@ -396,10 +445,7 @@ switch ( command ) {
 		process.on( 'exit', () => {
 			wpEnv( [ 'stop' ] );
 		} );
-		prepare( wpVersion, config );
-		if ( wpEnv( [ 'start' ] ).status !== 0 ) {
-			fail( 'wp-env start が失敗しました.' );
-		}
+		start( wpVersion, config );
 		integration( config );
 		await smoke( config );
 		break;
