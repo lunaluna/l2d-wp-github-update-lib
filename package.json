@@ -1,0 +1,16 @@
+{
+	"name": "l2d-wp-github-update-lib",
+	"private": true,
+	"description": "利用側プラグインの手元から core-compat(bin/core-compat.mjs)を npx github:lunaluna/l2d-wp-github-update-lib#<タグ> で呼ぶための設定. 依存パッケージは無い. 詳細は docs/core-compat.md.",
+	"license": "GPL-2.0-or-later",
+	"type": "module",
+	"bin": {
+		"core-compat": "bin/core-compat.mjs"
+	},
+	"files": [
+		"bin/core-compat.mjs"
+	],
+	"engines": {
+		"node": ">=20"
+	}
+}
