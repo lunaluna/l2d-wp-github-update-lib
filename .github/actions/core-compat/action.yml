@@ -1,0 +1,51 @@
+name: 'Core compat runner'
+description: >-
+  wp-env を用意して bin/core-compat.mjs を実行する composite action.
+  plugin-core-compat.yml の各ジョブから呼ばれる(利用側プラグインが直接呼ぶ想定ではない).
+
+inputs:
+  command:
+    description: 'core-compat.mjs のコマンド. 空白区切りで複数指定できる(例 "start smoke").'
+    required: true
+  wp_version:
+    description: 'テストする WordPress のバージョン(例 7.2-RC2 / 7.1.5 / trunk / latest).'
+    required: true
+  config_path:
+    description: '設定ファイルのパス.'
+    required: false
+    default: '.core-compat.json'
+  wp_env_version:
+    description: >-
+      インストールする @wordpress/env のバージョン.
+      2026-11-19 に 10.39.0 で RC2 の起動と PHPUnit 81 件の成功を実測した.
+    required: false
+    default: '10.39.0'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Node
+      uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      with:
+        node-version: '24'
+
+    - name: Install wp-env
+      shell: bash
+      env:
+        WP_ENV_VERSION: ${{ inputs.wp_env_version }}
+      run: npm install -g --no-fund "@wordpress/env@${WP_ENV_VERSION}"
+
+    - name: Run core-compat (${{ inputs.command }})
+      shell: bash
+      env:
+        COMMAND: ${{ inputs.command }}
+        WP_VERSION: ${{ inputs.wp_version }}
+        CONFIG_PATH: ${{ inputs.config_path }}
+      run: |
+        # action_path は .github/actions/core-compat. リポジトリ直下の bin/ は 3 つ上.
+        # command は空白区切りで複数指定できる(例 "start integration").
+        # 先頭から順に実行し、1 つでも失敗したらそこで止める.
+        for cmd in $COMMAND; do
+          node "${{ github.action_path }}/../../../bin/core-compat.mjs" \
+            "$cmd" "$WP_VERSION" --config "$CONFIG_PATH"
+        done
