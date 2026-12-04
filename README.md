@@ -175,7 +175,7 @@ lib/l2d-updater/
 
 新しい WordPress コア(beta・RC・正式版・trunk)に対して、利用側プラグインの互換性を手動で確かめる `workflow_call` 用ワークフロー(1.4.0 から)。統合テスト(PHPUnit)・smoke(管理画面とフロントの巡回 + debug.log 検査)の 2 ジョブを実行する(Plugin Check は 1.4.1 で外した。利用側の `ci.yml` で実行する)。実行環境は wp-env で、手元でも `bin/core-compat.mjs` で同じ検証ができる。利用側は `.core-compat.json` を置く。**設定のスキーマ・使い方・検証済みの範囲は [docs/core-compat.md](docs/core-compat.md) を参照。**
 
-`bin/core-compat.mjs` と `.github/actions/core-compat/` は開発用で、`dist/` には含まれない(ベンダーコピーされない)。
+`bin/core-compat.mjs` と `.github/actions/core-compat/` は開発用で、`dist/` には含まれない(ベンダーコピーされない)。利用側の手元からは、ルートの `package.json`(1.4.2 から。npm には公開しない)の `bin` を使い、`npx -y -p github:lunaluna/l2d-wp-github-update-lib#<タグ> core-compat ...` で呼ぶ。`package.json` に `version` は持たせていない(npx で動くことを確認済み)ため、リリース時に書き換える必要は無い。
 
 ## リリース手順
 
