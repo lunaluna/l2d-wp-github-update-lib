@@ -64,7 +64,7 @@ jobs:
         uses: ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda # 4.0.0
 
       - name: Run integration tests
-        uses: lunaluna/l2d-wp-github-update-lib/.github/actions/core-compat@1.4.0
+        uses: lunaluna/l2d-wp-github-update-lib/.github/actions/core-compat@1.4.1
         with:
           command: start integration
           wp_version: ${{ inputs.wp_version }}
@@ -89,7 +89,7 @@ jobs:
         uses: ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda # 4.0.0
 
       - name: Run smoke test
-        uses: lunaluna/l2d-wp-github-update-lib/.github/actions/core-compat@1.4.0
+        uses: lunaluna/l2d-wp-github-update-lib/.github/actions/core-compat@1.4.1
         with:
           command: start smoke
           wp_version: ${{ inputs.wp_version }}
