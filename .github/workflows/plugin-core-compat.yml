@@ -4,10 +4,14 @@ name: Plugin core compat
 # reusable workflow. 利用側プラグインは workflow_dispatch だけの core-compat.yml から
 # workflow_call で呼ぶ(自動では起動しない. 新版が出たら人が手動で起動する).
 #
-# 3 つのジョブは、どれも bin/core-compat.mjs と wp-env を使う.
+# 2 つのジョブは、どちらも bin/core-compat.mjs と wp-env を使う.
 #   integration  : 指定版のコア + 同じ版のテストスイートで統合テスト(PHPUnit)を実行する.
 #   smoke        : 管理画面・フロントを巡回し、HTTP エラーと debug.log の PHP エラーを検知する.
-#   plugin-check : Plugin Check を指定版の WordPress で実行する.
+#
+# Plugin Check は 1.4.1 で外した. 指摘はコアの版では変わらず(wordpress.org の配布ルール:
+# 開発用の隠しファイル・アップデーター・日本語の readme など. 2026-12-04 に
+# get-patterns-by-pattern-name を latest と 7.2-RC4 で実行し、同じ指摘だけが出た)、
+# 利用側の各リポジトリが ci.yml でリポジトリごとの除外設定つきで実行しているため.
 #
 # 設定は呼び出し元リポジトリの .core-compat.json から読む(スキーマは docs/core-compat.md).
 #
@@ -36,11 +40,6 @@ on:
         required: false
         type: string
         default: '8.1'
-      plugin_check_exclude_directories:
-        description: 'Plugin Check の検査から外すディレクトリ(カンマ区切り).'
-        required: false
-        type: string
-        default: 'vendor,node_modules,tests,bin,.github,lib'
 
 permissions:
   contents: read
@@ -95,26 +94,3 @@ jobs:
           command: start smoke
           wp_version: ${{ inputs.wp_version }}
           config_path: ${{ inputs.config_path }}
-
-  plugin-check:
-    name: Plugin Check (WP ${{ inputs.wp_version }})
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-
-      # plugin-check-action の wp-version 入力は、trunk 以外の値(7.2-RC2 など)だと
-      # WordPress のバージョンに反映されない(action.yml を読んで確認. 2026-11-19).
-      # 一方、wp-env の設定にある core は保持される. そこで先に .wp-env.override.json へ
-      # core を書き、wp-version は既定のまま呼ぶ.
-      - name: Write wp-env override (core version)
-        uses: lunaluna/l2d-wp-github-update-lib/.github/actions/core-compat@1.4.0
-        with:
-          command: prepare
-          wp_version: ${{ inputs.wp_version }}
-          config_path: ${{ inputs.config_path }}
-
-      - name: Run Plugin Check
-        uses: WordPress/plugin-check-action@10857da14b6c2246d15402b3e69f777edcf8c12e # v1.1.9
-        with:
-          exclude-directories: ${{ inputs.plugin_check_exclude_directories }}
-          exclude-files: .wp-env.override.json

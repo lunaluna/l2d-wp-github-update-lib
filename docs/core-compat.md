@@ -1,19 +1,20 @@
 # core-compat: 新しい WordPress コアでのプラグイン互換テスト
 
-- 追加バージョン: 1.4.0(予定)
+- 追加バージョン: 1.4.0(1.4.1 で Plugin Check のジョブを外した)
 - 実体: `bin/core-compat.mjs`(依存ゼロの Node スクリプト)/ `.github/actions/core-compat/action.yml`(composite action)/ `.github/workflows/plugin-core-compat.yml`(reusable workflow)
 - 実行環境: `@wordpress/env`(wp-env)。CI と手元で同じスクリプトを使う
-- 状態: スクリプトは 2026-11-19〜20 に get-patterns-by-pattern-name で実機検証済み(下の「検証済みの範囲」)。**CI(reusable workflow)での動作は 1.4.0 のリリース後に確認する(未検証)**
+- 状態: スクリプトは 2026-11-19〜20 に get-patterns-by-pattern-name で実機検証済み。CI(reusable workflow)でも 2026-12-04 に同じプラグインで integration・smoke の成功を確認済み(下の「検証済みの範囲」)
 
 ## 1. 何をするか
 
-指定した WordPress のバージョン(beta・RC・正式版・trunk)でプラグインを起動し、次の 3 つを確かめる。
+指定した WordPress のバージョン(beta・RC・正式版・trunk)でプラグインを起動し、次の 2 つを確かめる。
 
 | ジョブ | 内容 |
 |---|---|
 | integration | 指定版のコアと、同じ版のテストスイートで統合テスト(PHPUnit)を実行する |
 | smoke | 管理者でログインし、指定した URL を巡回する。HTTP エラー・本文の致命的エラー・debug.log の PHP エラーを検知する |
-| plugin-check | Plugin Check を、指定版の WordPress で実行する |
+
+**Plugin Check は含めない(1.4.1 から)。** 1.4.0 では 3 つ目のジョブとして実行していたが、2026-12-04 に get-patterns-by-pattern-name を `latest`(7.1.5)と `7.2-RC4` で実行したところ、指摘はどちらの版でも同じで、コアの版とは関係がなかった。指摘の中身は wordpress.org で配布するためのルール(開発用の隠しファイル・設定ファイル、アップデーター、`Tested up to` のヘッダー、日本語の readme、Upgrade Notice の長さ)だった。Plugin Check は、利用側の各リポジトリの `ci.yml` で、リポジトリごとの除外設定(`exclude-files` / `ignore-codes`)をつけて実行する。
 
 新しいコアが出たら、利用側プラグインの `core-compat.yml`(`workflow_dispatch` のみ)を人が手動で起動する。自動では起動しない。
 
@@ -68,7 +69,9 @@ jobs:
       wp_version: ${{ inputs.wp_version }}
 ```
 
-`workflow_call` の入力は `wp_version`(必須)・`config_path`(既定 `.core-compat.json`)・`php_version`(ホストで composer install を行う PHP。既定 `8.1`。コンテナの PHP とは別物)・`plugin_check_exclude_directories`(既定 `vendor,node_modules,tests,bin,.github,lib`)。
+`workflow_call` の入力は `wp_version`(必須)・`config_path`(既定 `.core-compat.json`)・`php_version`(ホストで composer install を行う PHP。既定 `8.1`。コンテナの PHP とは別物)。1.4.0 にあった `plugin_check_exclude_directories` は、Plugin Check のジョブとともに 1.4.1 で削除した(渡すと呼び出しがエラーになる)。
+
+**`workflow_dispatch` のワークフローは、既定ブランチ(main など)に入っていないと起動できない。** ブランチを指定して起動すると `HTTP 404: workflow core-compat.yml not found on the default branch` になる(2026-12-04 に get-patterns-by-pattern-name で確認)。導入時は、呼び出し側のワークフローを先に既定ブランチへマージしてから起動する。
 
 ## 3. `wp_version` の書式
 
@@ -110,7 +113,7 @@ node <このリポジトリ>/bin/core-compat.mjs <command> <wp_version> [--confi
 - **smoke は巡回の直前に debug.log を空にする。** 理由は 2 つ(2026-11-20 に実測)。①`wp-env start` の直後は MySQL の準備が間に合わず、プラグインに無関係な `mysqli_real_connect(): Connection refused` の警告が残ることがある(2 回中 2 回で再現)。②debug.log は stop / start をまたいで残るため、前回の行で誤検知する。副作用として、起動中・integration 中に出た PHP の問題は smoke では見えなくなる(integration 中の問題は PHPUnit 側で失敗になる)
 - debug.log で問題とみなすのは `PHP (Fatal error|Parse error|Warning|Deprecated|Notice)` / `WordPress database error` / `Uncaught ` を含む行。ページ本文では `There has been a critical error` / `Fatal error:` / `Parse error:` を失敗とみなす
 - 巡回で HTTP 400 以上が返った URL は失敗になる(存在しない URL を入れると 404 で失敗する)
-- plugin-check ジョブでは、plugin-check-action の `wp-version` 入力が `trunk` 以外だと反映されないため(action.yml を読んで確認)、先に `.wp-env.override.json` へ `core` を書き、`wp-version` は既定のまま呼ぶ
+- 参考(1.4.0 の plugin-check ジョブで使っていた知見): plugin-check-action の `wp-version` 入力は `trunk` 以外だと反映されない(action.yml を読んで確認)。指定の版で実行したいときは、先に `prepare` で `.wp-env.override.json` へ `core` を書き、`wp-version` は既定のまま呼ぶ
 
 ## 5. 検証済みの範囲
 
@@ -124,5 +127,6 @@ node <このリポジトリ>/bin/core-compat.mjs <command> <wp_version> [--confi
 | debug.log を空にする対策 | 起動直後の mysqli 警告が検査に残らないことを 1 回確認 | 2026-11-20 |
 | `phpunit_config` が無いときの質問(擬似端末で入力を流して確認) | `x` で聞き直し → `n` でスキップ / `y` + Enter で既定値を書く / `y` + 存在しないパスで失敗(設定は不変)/ Ctrl+D で中断。非 TTY では聞かずにスキップ | 2026-11-20 |
 | `all` の失敗時の停止 | smoke 失敗で終了コード 1、`Stopped WordPress`、コンテナ 0 件 | 2026-11-20 |
-| reusable workflow(GitHub Actions 上) | **未検証**(1.4.0 のリリース後) | — |
+| reusable workflow(GitHub Actions 上。1.4.0) | get-patterns-by-pattern-name を `latest`(7.1.5)と `7.2-RC4` で実行。integration・smoke とも成功。plugin-check は両方の版で同じ指摘(wordpress.org の配布ルール)で失敗 → 1.4.1 で外した | 2026-12-04 |
+| reusable workflow(GitHub Actions 上。1.4.1) | **未検証**(1.4.1 のリリース後に確認する) | — |
 | 手元からの一括起動(`bin/core-compat-dispatch`) | **未作成・未検証** | — |

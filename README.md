@@ -173,7 +173,7 @@ lib/l2d-updater/
 
 ## `plugin-core-compat.yml`(reusable workflow)
 
-新しい WordPress コア(beta・RC・正式版・trunk)に対して、利用側プラグインの互換性を手動で確かめる `workflow_call` 用ワークフロー(1.4.0 から)。統合テスト(PHPUnit)・smoke(管理画面とフロントの巡回 + debug.log 検査)・Plugin Check の 3 ジョブを実行する。実行環境は wp-env で、手元でも `bin/core-compat.mjs` で同じ検証ができる。利用側は `.core-compat.json` を置く。**設定のスキーマ・使い方・検証済みの範囲は [docs/core-compat.md](docs/core-compat.md) を参照。**
+新しい WordPress コア(beta・RC・正式版・trunk)に対して、利用側プラグインの互換性を手動で確かめる `workflow_call` 用ワークフロー(1.4.0 から)。統合テスト(PHPUnit)・smoke(管理画面とフロントの巡回 + debug.log 検査)の 2 ジョブを実行する(Plugin Check は 1.4.1 で外した。利用側の `ci.yml` で実行する)。実行環境は wp-env で、手元でも `bin/core-compat.mjs` で同じ検証ができる。利用側は `.core-compat.json` を置く。**設定のスキーマ・使い方・検証済みの範囲は [docs/core-compat.md](docs/core-compat.md) を参照。**
 
 `bin/core-compat.mjs` と `.github/actions/core-compat/` は開発用で、`dist/` には含まれない(ベンダーコピーされない)。
 
@@ -185,7 +185,7 @@ lib/l2d-updater/
 2. 横断検索して、他に現在バージョンを指す表記が残っていないか確認する(`grep -rn "<旧バージョン>" . --exclude-dir=vendor --exclude-dir=.git`)
 3. **2 つの reusable workflow の composite action 参照タグを、どちらも新バージョンへ更新する。** reusable workflow 内の相対パス参照(`uses: ./.github/actions/...`)は呼び出し元リポジトリの `$GITHUB_WORKSPACE` を指すため使えず(実機・公式情報で確認済み)、タグ固定運用が必須。忘れやすい箇所なので毎回チェックする
    - `plugin-release.yml`: `verify-version` / `build-zip` / `release-notes`(いずれも `@X.Y.Z`)
-   - `plugin-core-compat.yml`(1.4.0 から): `core-compat`(`@X.Y.Z`、3 箇所: integration / smoke / plugin-check の各ジョブ)
+   - `plugin-core-compat.yml`(1.4.0 から): `core-compat`(`@X.Y.Z`、2 箇所: integration / smoke の各ジョブ)
    - 更新後は `grep -rn "l2d-wp-github-update-lib/.github/actions" .github/workflows` で、旧バージョンの参照が残っていないことを確認する
 4. PR を作成し、CI(PHP 構文チェック・Node 構文チェック・PHPCS・PHPStan・PHPUnit・build-zip スモークテスト)を通してから `main` にマージする
 5. タグを打って push する(**v 接頭辞なし**): `git tag X.Y.Z && git push origin X.Y.Z`
